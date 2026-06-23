@@ -1,6 +1,6 @@
 """Heuristic source selection: |corr| ranking with a cooccur gate + std filter, and
 greedy-forward-with-stopping that sets k adaptively per target via the leak-free
-selection split. See notes/metric_audit.md and notes/final_plan.md.
+selection split.
 """
 
 from __future__ import annotations

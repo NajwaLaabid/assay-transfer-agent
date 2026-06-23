@@ -1,6 +1,6 @@
 """Expanded-pool pretrain->finetune bench: OpenADMET targets, candidate sources drawn
 from OpenADMET (internal) PLUS ASAP + Biogen assays (external). Same masked-multitask
-union as the plan (notes/final_plan.md): pool all molecules, every assay is a head, a
+union as the plan: pool all molecules, every assay is a head, a
 sparse label matrix, masked per-head loss. External molecules are DISJOINT from
 OpenADMET, so they only shape the shared trunk; probing/finetuning still happens on
 OpenADMET molecules (inherited from PretrainFinetuneBench).

@@ -10,7 +10,7 @@ Mechanism (contrast with module/transfer.py):
   3. score on the target test split.
 
 The transferred signal is the trunk's LEARNED REPRESENTATION (a hidden vector),
-not k scalar predictions -- see notes/type_of_transfer.md. Same agent interface:
+not k scalar predictions -- Same agent interface:
 the SELECTION is which endpoints go into the multi-task pretraining.
 """
 

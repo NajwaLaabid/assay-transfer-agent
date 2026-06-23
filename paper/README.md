@@ -2,10 +2,10 @@
 
 Scaffold for the hackathon report (scientific-paper style). Section bodies are
 `\todo{...}` placeholders; substantive task/baseline prose is added after
-discussion + approval (conversation.md item 6).
+discussion + approval.
 
 - `main.tex` — arXiv-style, self-contained preamble (no external `.sty`).
-- `references.bib` — grows with `notes/baselines.md`.
+- `references.bib` — bibliography.
 
 ## Build
 

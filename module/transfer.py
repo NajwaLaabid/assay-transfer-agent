@@ -4,8 +4,7 @@ Each candidate source endpoint is modeled single-task on its full train labels.
 For a sparse target, we fit a Ridge model on the *selected sources' predictions*
 using only n_shot target labels, then score on the target test split. The source
 selection IS the feature set, so the agent's choice directly drives few-shot
-performance. (Simplified mechanism for the demo; full transfer setup TBD --
-see notes/evaluation.md.)
+performance. (Simplified mechanism for the demo; full transfer setup TBD.)
 """
 
 from __future__ import annotations

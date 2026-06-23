@@ -1,5 +1,5 @@
 """Structured OpenADMET endpoint metadata for the metadata-conditioned agent
-(curated from notes/openadmet_metadata.md). Each entry: ADMET stage, unit, and a
+(curated from OpenADMET endpoint metadata). Each entry: ADMET stage, unit, and a
 short assay description, so the agent can reason over biological relatedness rather
 than correlation alone. Mirrors the metadata view used by module/agent_tdc.py.
 """

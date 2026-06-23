@@ -18,7 +18,6 @@ Final numbers are always on the untouched official test split.
 
 evaluate_transfer returns per-molecule (idx, y_true, y_pred) for BOTH the selection
 split and test, so any metric can be recomputed downstream without re-training.
-See notes/final_plan.md (execution architecture) and notes/metric_audit.md.
 """
 
 from __future__ import annotations
@@ -354,7 +353,7 @@ class PretrainFinetuneBench:
     def evaluate_ceiling(self, target: str, seed: int, epochs: int = 300) -> dict:
         """Abundant-labels ceiling: an MLP (trunk+head) trained end-to-end on ALL
         target train labels, single-task, no transfer. A genuine nonlinear upper
-        bound (the matched-MLP ceiling from notes/final_plan.md)."""
+        bound (the matched-MLP ceiling)."""
         idx = self._target_train_idx(target)
         mte = np.where(self.test[target].notna().values & self.vte)[0]
         y = _maybe_log(self.train.loc[idx, target].values.astype(float), target)

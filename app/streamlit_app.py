@@ -3,7 +3,7 @@
 Landing hero + four feature tabs (menu -> agent at work -> payoff -> latent map).
 Global controls (target / n_shot / info) live in the sidebar and are shared by every
 tab. Fully precomputed/torch-free in the request path; live mode makes a remote Aitta
-call but scores by lookup. See notes/demo_app.md.
+call but scores by lookup.
 """
 
 from __future__ import annotations

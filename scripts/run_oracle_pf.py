@@ -1,6 +1,6 @@
 """Heavy OpenADMET run: full powerset oracle + floor/ceiling/all/random/greedy under
 the pretrain->finetune bench. Emits RAW PREDICTIONS (never just metrics) so any metric
-can be recomputed downstream -- see notes/final_plan.md (execution architecture).
+can be recomputed downstream.
 
 Outputs under --out-dir (default results/oracle_pf/):
   config.json        bench + run config

@@ -11,7 +11,7 @@ set fed to a Ridge fit on n_shot target labels.
 Stats are reported uniformly via PREDICTIVE correlation (source model's prediction on
 OpenADMET train mols that have the target label, correlated against the target) so
 internal and external sources are comparable -- raw-value correlation is undefined
-across datasets with disjoint molecules. See notes/type_of_transfer.md, notes/data.md.
+across datasets with disjoint molecules.
 """
 
 from __future__ import annotations
