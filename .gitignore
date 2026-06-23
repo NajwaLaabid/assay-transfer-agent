@@ -1,0 +1,39 @@
+.DS_Store
+.env
+.env.*
+*.token
+secrets*
+data/
+
+# LaTeX build artifacts (see paper/.latexmkrc)
+paper/build/
+paper/*.aux
+paper/*.log
+paper/*.out
+paper/*.toc
+
+__pycache__/
+.vscode
+# generated slurm batch scripts
+slurm/_generated/
+
+# pretrain->finetune bench artifacts (large; live on scratch)
+checkpoints/
+data/_feat_cache/
+results/_smoke*
+results/oracle_pf/
+results/agent_pf/
+results/refined_agent_pf/
+results/pool_targeted/
+results/pool_select/
+results/pool_agent_pf/
+results/acquisition/
+results/acquisition_b/
+results/acq_agent_agent/
+results/acq_agent_coupled/
+results/gate_sweep/
+results/sysprompt_pf/
+results/autoresearch/
+
+# playwright MCP browser cache
+.playwright-mcp/

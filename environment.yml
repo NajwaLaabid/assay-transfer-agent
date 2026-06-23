@@ -1,0 +1,36 @@
+name: orion
+# Recreate on the HOST (not inside the Claude Code container) so your
+# notebook frontend (VS Code / Jupyter) can see the kernel:
+#   conda env create -f environment.yml
+#   conda activate orion
+#   python -m ipykernel install --user --name orion --display-name orion
+# Then pick "orion" in the notebook kernel dropdown.
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      # scientific stack
+      - numpy==2.4.6
+      - pandas==3.0.3
+      - scipy==1.17.1
+      - scikit-learn==1.9.0
+      - matplotlib==3.10.9
+      - seaborn==0.13.2
+      - xgboost==3.2.0
+      # cheminformatics / datasets
+      - rdkit==2026.3.2
+      - datamol==0.12.5
+      - polaris-lib==0.13.0
+      - zarr==2.18.7
+      - pyarrow==17.0.0
+      # aitta / LLM client
+      - aitta-client==0.3.3
+      - openai==1.66.5
+      - python-dotenv==1.2.2
+      - requests==2.34.2
+      - tqdm==4.67.3
+      # notebook kernel
+      - ipykernel==7.2.0
+      - jupyterlab==4.5.7

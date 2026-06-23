@@ -1,0 +1,27 @@
+#!/bin/bash
+# Heuristic robustness: greedy cooccur-gate sweep {10,20,30}. Pure GPU, reuses oracle ckpts.
+#   sbatch slurm/lumi_gate_sweep.sh
+#   sbatch --partition=dev-g --time=00:20:00 --export=ALL,SMOKE=1 slurm/lumi_gate_sweep.sh
+#SBATCH --job-name=orion-gate-sweep
+#SBATCH --account=project_XXXXXXXXX
+#SBATCH --partition=small-g
+#SBATCH --nodes=1
+#SBATCH --gpus-per-node=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=8
+#SBATCH --mem=32G
+#SBATCH --time=03:00:00
+#SBATCH --output=%x-%j.out
+set -euo pipefail
+PROJECT="${PROJECT:-project_XXXXXXXXX}"; TEAM="${TEAM:-myteam}"
+SCRATCH="$(readlink -f /scratch/${PROJECT}/${TEAM})"; PFS_ROOT="$(echo "$SCRATCH" | cut -d/ -f1-3)"
+W="${SCRATCH}/orion-hackathon"; VENV="${SCRATCH}/venv-orion"
+CONTAINER=/appl/local/containers/sif-images/lumi-pytorch-rocm-6.2.4-python-3.12-pytorch-v2.7.1.sif
+CKPT="${W}/checkpoints/openadmet_pf"; FEAT="${W}/data/_feat_cache"
+if [ "${SMOKE:-0}" = "1" ]; then ARGS="--smoke"; else
+  ARGS="--out-dir ${W}/results/gate_sweep --gates 10 20 30 --n-shots 5 10 25 50 --seeds 0 1 2 3 4"
+fi
+srun singularity exec --bind "${PFS_ROOT}" "${CONTAINER}" bash -c '
+  set -euo pipefail; source "'"${VENV}"'/bin/activate"; cd "'"${W}"'"
+  python scripts/run_gate_sweep.py '"${ARGS}"' --ckpt-dir "'"${CKPT}"'" --feat-cache-dir "'"${FEAT}"'"
+'

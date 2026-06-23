@@ -1,0 +1,888 @@
+\documentclass[11pt]{article}
+
+% --- arXiv-style minimal preamble (no external .sty needed) -----------------
+\usepackage[margin=1in]{geometry}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{newtxtext}   % Times Roman text
+\usepackage{microtype}
+\usepackage{amsmath}
+\usepackage{newtxmath}   % matching Times math (after amsmath; supplies amssymb glyphs)
+\renewcommand{\ttdefault}{lmtt}  % Latin Modern mono for \texttt (newtx ntxtt TFM not always installed)
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{xcolor}
+\usepackage{authblk}
+\usepackage[numbers,sort&compress]{natbib}
+\usepackage[colorlinks=true,linkcolor=blue,citecolor=blue,urlcolor=blue]{hyperref}
+\usepackage{etoc}  % localized appendix TOC (\localtableofcontents); ships with TeX Live/Overleaf
+
+\graphicspath{{../figures/}{figures/}}
+
+% TODO marker for drafting
+\newcommand{\todo}[1]{{\color{red}\textbf{[TODO: #1]}}}
+
+% ---------------------------------------------------------------------------
+\title{\textbf{Learning Which Assays to Transfer From:\\
+LLM-Guided Source Selection for Few-Shot ADMET Prediction}}
+% Working title -- revise.
+
+\author[1]{Najwa Laabid}
+\author[2]{Halidu Abdulai}
+\author[3]{Anirudh Jain}
+\author[4]{Ilari Tulkki}
+\author[5]{Gerardo Gonzalez}
+\affil[1]{Aalto University \quad\texttt{\small najwalaabid@gmail.com}}
+\affil[2]{\AA bo Akademi University \quad\texttt{\small halidu.abdulai@abo.fi}}
+\affil[3]{Orion Corporation \quad\texttt{\small anirudh.jain@orion.com}}% TODO: confirm exact address (assumed first.last@orion.com)
+\affil[4]{CSC -- IT Center for Science \quad\texttt{\small ilari.tulkki@csc.fi}}
+\affil[5]{Silo AI \quad\texttt{\small gerardo.gonzalez@silo.ai}}
+
+\date{\today}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Predicting ADMET properties is a routine but data-limited step in drug discovery:
+each property is a separate assay, and a new assay begins with only a handful of
+labels. The standard remedy is to pretrain on historical assays and fine-tune on the
+few target labels, which leaves a question usually settled by hand---\emph{which}
+assays to transfer from. We cast source selection as an explicit, per-target search
+and solve it with a large language model (LLM) agent that reads candidate-source
+statistics and assay metadata, evaluates proposed subsets against a held-out split,
+and commits to a final set with a chemist-readable rationale. The property predictor
+is a fixed shared-trunk MLP, so any gain is attributable to selection rather than to
+a stronger model. On the OpenADMET ExpansionRx benchmark, few-shot prediction from
+scratch is effectively useless (mean test Spearman $0.08$), whereas transfer is
+decisive. Against a powerset oracle, naive all-source pretraining recovers $81\%$ of
+the floor-to-oracle gap and selection closes the rest: the agent reaches the
+realistic oracle, beats all-source pooling ($p<10^{-4}$), and matches a correlation
+heuristic ($p{=}0.06$), with its margin concentrated at the coldest start ($n{=}5$).
+Where every endpoint is co-measured and correlation is already a strong signal, the
+agent's durable contribution is a per-target, auditable rationale; its reasoning
+advantage proper---selecting sources where correlation is undefined---emerges on the
+larger, molecule-disjoint TDC pool. A fully autonomous variant drives the entire
+pipeline---source choice, acquisition, and budget---on the three sparsest endpoints,
+reaching $96\%$ of the powerset oracle ($+56\%$ over no-transfer) and matching a
+hand-built greedy search while surpassing it on the hardest target.
+\end{abstract}
+
+% ---------------------------------------------------------------------------
+\section{Introduction}
+\label{sec:intro}
+
+Predicting absorption, distribution, metabolism, excretion, and toxicity (ADMET)
+properties from molecular structure is a routine but data-limited step in drug
+discovery. Each property is measured by a separate experimental assay, and a new
+assay starts with almost no data: the operational question in a screening
+campaign is how few molecules must be measured before a predictor becomes useful,
+with $5$--$50$ labels the regime where a new assay first informs decisions ahead
+of significant experimental investment. The standard remedy is transfer: pretrain
+a model on the many historical assays a discovery group has already run, then
+fine-tune it on the handful of labels available for the new target assay
+\citep{stanley2021fsmol,fang2023biogen}.
+
+This raises a question that is usually answered by hand: \emph{which} historical
+assays should one transfer from? The default of pretraining on everything is not
+obviously right. Assays measure different biology, and pooling unrelated ones
+dilutes the signal a small target set can extract; we find that a curated source
+subset beats using all available sources on $8$ of $9$ targets. Picking the right
+subset is non-trivial because the best subset varies per target and is not
+predictable from any single statistic, so source selection is an explicit
+decision that should be made per target and justified to the chemist who acts on
+it.
+
+We cast source selection as a search problem and solve it with a large language
+model (LLM) agent. The agent is given candidate-source statistics (correlation to
+the target, co-measurement counts) and assay metadata, proposes a source subset,
+measures it with a held-out evaluation, and iterates before committing to a final
+set together with a chemist-readable rationale. The property predictor itself is a
+fixed shared-trunk multilayer perceptron (MLP); the LLM only chooses what to
+transfer from, so any gain is attributable to selection rather than to a stronger
+model.
+
+On the OpenADMET ExpansionRx benchmark, few-shot prediction from scratch is
+effectively useless (mean test Spearman $0.08$), while transfer is decisive.
+Measured against a powerset oracle (the best subset chosen on a held-out
+validation split), naive all-source pretraining already recovers $81\%$ of the
+floor-to-oracle gap, and selection closes essentially all of what remains: both a
+correlation-ranking heuristic ($96\%$) and the agent ($100\%$) reach the realistic
+oracle, with the agent statistically indistinguishable from the heuristic
+(Wilcoxon $p{=}0.06$) and significantly ahead of all-source pooling
+($p{<}10^{-4}$). The agent's margin over the heuristic is small and concentrated in
+the coldest-start regime ($n{=}5$, where it leads by $0.04$ Spearman); on this
+benchmark, where every endpoint is co-measured so correlation is a strong signal,
+the agent's durable contribution is a per-target, chemist-auditable rationale
+rather than a headline accuracy gain. The reasoning advantage proper---selecting
+sources where correlation is undefined---emerges on the larger, mostly
+molecule-disjoint TDC pool.
+
+\paragraph{Contributions.}
+\begin{itemize}
+  \item We formulate source-assay selection as an explicit, per-target decision
+        for few-shot ADMET transfer, and characterize when it matters via an
+        exhaustive powerset oracle that maps which assay combinations help versus
+        hurt (Section~\ref{sec:problem}, \ref{sec:experiments}).
+  \item We propose an LLM agent that selects transfer sources through an
+        evaluate-then-finalize loop over source statistics and assay metadata,
+        and emits a human-readable rationale, while keeping the property predictor
+        fixed (Section~\ref{sec:method}).
+  \item We show on OpenADMET (with Biogen and ASAP as external sources, and TDC as
+        a larger candidate pool) that the agent approaches oracle performance and
+        beats both naive transfer and a correlation heuristic, with the largest
+        gains at the coldest start (Section~\ref{sec:experiments}).
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Problem Setting}
+\label{sec:problem}
+
+\paragraph{Setup.}
+We are given a library of $K$ historical \emph{source} assays
+$\mathcal{A}=\{A_1,\dots,A_K\}$ and a \emph{target} assay $A_t\notin\mathcal{A}$.
+Each assay $A_k$ provides molecules with real-valued labels $y^{(k)}$; a fixed
+featurizer $\phi$ maps a molecule to a vector $\phi(x)\in\mathbb{R}^d$. The target
+assay is in the few-shot regime: only $n$ labeled molecules
+$\mathcal{D}_t^{\text{shot}}=\{(x_i,y_i)\}_{i=1}^{n}$ are available, with
+$n\in\{5,10,25,50\}$, while each source assay is comparatively label-rich.
+Performance is measured by a ranking metric $m$ (Spearman's $\rho$ between
+predicted and measured target values) on a held-out target test set
+$\mathcal{D}_t^{\text{test}}$ disjoint from $\mathcal{D}_t^{\text{shot}}$.
+
+\paragraph{Transfer mechanism.}
+We fix a single transfer strategy so that the only free variable is the choice of
+sources. Given a source subset $S\subseteq\mathcal{A}$, we pretrain a shared trunk
+$g_\psi$ with one linear head per assay in $S$ on the full source labels (masked
+multi-task regression), then discard the heads, freeze the trunk, and fit a linear
+probe $h$ on its representation using the $n$ target labels. This yields a
+predictor $\hat{y}=h(g_\psi(\phi(x)))$. The empty set $S=\varnothing$ recovers the
+\emph{no-transfer floor} (the same probe on an untrained trunk), and training the
+same architecture end-to-end on the \emph{full} target labels gives an
+abundant-label \emph{ceiling}; the few-shot transfer result is reported as the
+fraction of the floor-to-ceiling (and floor-to-oracle) gap it recovers.
+
+\paragraph{Selection objective.}
+The task is to choose the source subset that maximizes target performance,
+\begin{equation}
+  S^\star \;=\; \arg\max_{S\subseteq\mathcal{A}}
+  \; m\!\left(A_t \mid \text{pretrain}(S),\, \mathcal{D}_t^{\text{shot}}\right).
+\end{equation}
+The exhaustive solution requires evaluating all $2^{K}$ subsets (the oracle of
+Section~\ref{sec:experiments}); a practical selector must approximate $S^\star$
+from cheap signals. Crucially, the selection objective is estimated on a
+validation split carved from the target's own training pool, never on
+$\mathcal{D}_t^{\text{test}}$: any method that uses evaluation feedback to decide
+which or how many sources to keep would otherwise leak test information. The
+subset size $|S|$ is not fixed a priori; because the best subset varies per
+target, a selector must set it adaptively.
+
+\paragraph{Sparsity gradient.}
+Within a single discovery campaign the same molecules are screened against
+different assays at very different rates, producing a steep coverage gradient that
+makes the few-shot problem concrete: on OpenADMET, kinetic solubility (KSOL) is
+measured for $96\%$ of molecules while mouse gastrocnemius-muscle binding (MGMB)
+is measured for only $4\%$ (Table~\ref{tab:openadmet}). The well-covered endpoints
+form the natural source pool and the sparse endpoints the natural targets, so the
+label-rich and label-poor assays are co-located in the same chemical space --- the
+setting transfer is meant to exploit.
+
+% ---------------------------------------------------------------------------
+\section{Data}
+\label{sec:data}
+
+\paragraph{Core dataset.}
+Our target dataset is OpenADMET-ExpansionRx, a real lead-optimization ADMET
+collection released through the OpenADMET blind challenge: $5326$ train and $2282$
+test molecules across nine endpoints spanning solubility, lipophilicity, metabolic
+stability, permeability, and tissue/plasma binding. The defining feature for our
+problem is its steep label sparsity: each molecule carries on average $4.7$ of the
+nine endpoints, and per-endpoint train coverage ranges from $96\%$ (kinetic
+solubility) down to $4\%$ (mouse gastrocnemius-muscle binding). Figure~\ref{fig:data}
+shows this coverage gradient alongside the cross-endpoint correlations. The
+well-covered endpoints form the natural source pool and the sparse ones the
+few-shot targets; because all endpoints are co-measured on overlapping molecules,
+source--target label correlation is directly computable, which is what makes a
+correlation heuristic viable here. The official train/test split is
+molecule-disjoint and follows a temporal series split (late-stage molecules
+predicted from earlier-stage campaign data).
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}[t]{0.48\textwidth}
+  \includegraphics[width=\linewidth]{01_endpoint_coverage.png}
+  \caption{Per-endpoint train coverage.}
+  \label{fig:data:coverage}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.48\textwidth}
+  \includegraphics[width=\linewidth]{03_endpoint_value_correlations.png}
+  \caption{Cross-endpoint value correlations.}
+  \label{fig:data:corr}
+\end{subfigure}
+\caption{OpenADMET-ExpansionRx. (a) Label coverage spans $96\%$ (KSOL) to $4\%$
+(MGMB), defining data-rich sources versus data-poor targets. (b) Endpoints are
+co-measured on shared molecules, so target--source correlation is well defined ---
+the signal the correlation heuristic and corr-only agent exploit.}
+\label{fig:data}
+\end{figure}
+
+\paragraph{External transfer sources.}
+Two further public datasets serve as an expanded source pool with partially
+overlapping endpoints but distinct chemistry. The Biogen ADME collection
+\citep{fang2023biogen} contributes $3521$ molecules over six log-transformed
+endpoints (HLM/RLM clearance, MDR1-MDCK efflux, solubility, plasma-protein
+binding), sharing the metabolic-stability, solubility, and binding concepts with
+OpenADMET. The ASAP antiviral ADMET set adds $560$ molecules from a chemically
+distinct antiviral series with five endpoints (HLM, MLM, KSOL, LogD, permeability),
+useful as a distribution-shift source for the shared physicochemical and stability
+assays. The three datasets draw on disjoint molecule collections, so combining them
+is a masked multi-task union over a sparse label matrix, and same-property
+different-lab assays are kept as separate heads.
+
+\paragraph{Larger candidate pool.}
+To stress source selection where a correlation heuristic cannot operate, we
+additionally use the Therapeutics Data Commons (TDC) ADMET benchmark group
+\citep{huang2021tdc}: $22$ ADMET assays, mostly molecule-disjoint, so target--source
+correlation is undefined across them and selection must reason from assay metadata.
+We detail OpenADMET, Biogen, ASAP, and TDC, with per-endpoint statistics, in
+Appendix~\ref{app:data} (Tables~\ref{tab:openadmet}, \ref{tab:tdc}).
+
+% Exploratory figures in ../figures/ (generated by notebooks/explore_datasets.ipynb):
+% 02_endpoint_cooccurrence, 04_endpoint_distributions,
+% 05_openadmet_vs_asap_distribution_shift, 06_tdc_task_overlap.
+
+% ---------------------------------------------------------------------------
+\section{Method}
+\label{sec:method}
+
+The property predictor and transfer recipe are fixed; the only thing that varies
+across methods is the source subset $S$. We first describe this shared machinery
+and the shared evaluation primitive every selector calls, then the LLM agent.
+
+\subsection{Predictor and transfer recipe}
+\label{sec:method:predictor}
+The featurizer $\phi$ concatenates a $2048$-bit ECFP fingerprint with RDKit
+physicochemical descriptors; features are standardized on the training molecules.
+The trunk $g_\psi$ is a two-layer MLP ($512{\to}128$, ReLU, dropout $0.1$). For a
+source set $S$ we attach one linear head per source assay and pretrain end-to-end
+by masked multi-task regression: each source's labels are log-transformed where
+appropriate and standardized, and the squared-error loss is averaged only over
+observed (molecule, assay) entries, so the disjoint label coverage across assays
+is handled directly. Pretraining runs for $200$ epochs with Adam.
+
+Transfer is a linear probe: we freeze the pretrained trunk and fit Ridge
+regression ($\alpha{=}1$) on the trunk representation $g_\psi(\phi(x))$ of the $n$
+target labels. The two reference points use the identical probe with the
+representation swapped. The \emph{floor} is Ridge on the raw standardized features
+(equivalently, on an untrained trunk), fit on the same $n$ labels; the
+\emph{ceiling} is the same MLP architecture trained end-to-end on the
+\emph{full} target labels. The triad is therefore matched on learner and features,
+and varies only in representation (raw vs.\ pretrained trunk) and label budget,
+so the floor$\to$transfer$\to$ceiling comparison isolates the value of source
+pretraining.
+
+Pretraining cost depends only on the source set, not on the target or the few-shot
+draw, so each trunk is cached on disk keyed by a hash of $S$. Every selector ---
+oracle, heuristic, and agent --- reuses the same cached trunks and pays only for
+the cheap probe at evaluation time. This makes the agent's iterative search no more
+expensive per step than a single oracle entry.
+
+\subsection{The evaluation primitive}
+\label{sec:method:eval}
+All selectors share a single primitive, $\textsc{Evaluate}(S)$, that returns the
+target ranking score of a candidate source set. It pretrains (or loads) the trunk
+for $S$, fits the probe on the $n$-shot support, and reports Spearman's $\rho$ on a
+\emph{selection split} carved from the target's training pool --- held-out
+target-labeled training molecules, or $k$-fold out-of-fold predictions on the
+support itself when too few remain. The selection split is never the test set:
+because adaptive selectors use this score to decide which and how many sources to
+keep, scoring on test would leak. Reported results are always the untouched test
+split, recomputed from saved predictions so any metric can be derived offline
+without retraining.
+
+\subsection{LLM source-selection agent}
+\label{sec:method:agent}
+The agent treats $\textsc{Evaluate}$ as a tool and searches over source sets in a
+short dialogue, emitting one JSON action per turn. It is given the target assay's
+description and a per-candidate view, then alternates between \texttt{evaluate}
+(propose a set $S$; receive its validation score and the no-transfer floor) and
+\texttt{finalize} (commit a set plus a chemist-readable rationale). The loop runs
+for at most $T$ turns and is forced to finalize on the last; the predictor is never
+touched, so any gain over the heuristic is attributable to \emph{which} sources the
+agent chooses, not to a different model.
+
+\paragraph{Context conditions.}
+What the agent sees is a controlled variable with three settings, isolating
+statistics from domain knowledge:
+\begin{itemize}
+  \item \textbf{corr-only}: per candidate, training coverage, $|\text{Pearson
+        corr}|$ to the target, and the number of co-measured molecules. No biology.
+  \item \textbf{meta-only}: per candidate, its ADMET stage, unit, and a free-text
+        assay description. No correlation signal.
+  \item \textbf{full}: both the statistics and the metadata.
+\end{itemize}
+This contrast asks directly whether assay biology adds anything over a correlation
+statistic. On OpenADMET, where every endpoint is co-measured on shared molecules so
+correlation is well estimated, we expect little separation; the metadata advantage
+is the subject of the larger, mostly molecule-disjoint TDC pool
+(Section~\ref{sec:experiments}), where correlation is undefined across provenance
+clusters.
+
+\paragraph{Loop structure.}
+The default \emph{flat} loop proposes a whole set per turn. A \emph{structured}
+variant edits the set one assay at a time (\texttt{add}/\texttt{remove}) and
+receives the marginal validation change after each edit, yielding per-source
+attribution and a hypothesis-driven trace useful for the human-in-the-loop demo.
+Both share the same context conditions and evaluation primitive.
+
+The agent engine is an open LLM served on LUMI through the Aitta gateway
+(Llama-3.3-70B-Instruct by default). The LLM only selects sources and writes the
+rationale; featurization, pretraining, and prediction are all the fixed pipeline of
+Section~\ref{sec:method:predictor}.
+
+% ---------------------------------------------------------------------------
+\section{Baselines}
+\label{sec:baselines}
+
+Every method below selects a source set $S$ and feeds it to the same predictor and
+$\textsc{Evaluate}$ primitive (Section~\ref{sec:method}); they differ only in how
+$S$ is chosen, so the comparison is strictly about selection. We report two
+non-selecting reference points and a ladder of selectors:
+
+\begin{itemize}
+  \item \textbf{Floor} ($S=\varnothing$): no transfer, the linear probe on raw
+        features fit to the $n$ target labels. The problem we start from.
+  \item \textbf{Ceiling}: the same MLP trained end-to-end on the \emph{full} target
+        labels. The abundant-label aspiration; not a selector.
+  \item \textbf{All sources}: pretrain on the entire candidate pool. The naive
+        ``use everything'' default that selection must beat.
+  \item \textbf{Random sources}: a randomly chosen subset (size $2$), averaged over
+        seeds. Isolates how much of the gain is generic representation transfer
+        versus choosing the \emph{right} sources.
+  \item \textbf{Heuristic (greedy)}: rank candidates by $|$Pearson corr$|$ to the
+        target after a co-occurrence gate ($\geq 20$ co-measured molecules) and a
+        near-constant-source filter, then add sources best-first, re-scoring on the
+        selection split after each, and stop when the next no longer improves. This
+        sets the subset size adaptively per target by evaluation, so any agent win
+        is about \emph{which} sources, not \emph{how many}.
+  \item \textbf{Agent}: the LLM selector of Section~\ref{sec:method:agent}, in its
+        corr-only, meta-only, and full context conditions.
+  \item \textbf{Oracle}: exhaustive search over all $2^{K}$ source subsets, taking
+        the best on the selection split. This is the achievable upper bound for
+        selection under the fixed predictor, and doubles as a transfer-interaction
+        map of which assay combinations help versus hurt. Tractable here ($K{=}8$,
+        $256$ subsets) because trunks are cached and shared across targets.
+\end{itemize}
+
+% ---------------------------------------------------------------------------
+\section{Experiments}
+\label{sec:experiments}
+
+\paragraph{Protocol.}
+We take each of the nine OpenADMET endpoints as the target in turn, with the other
+eight as the candidate source pool. For every target we sweep the few-shot budget
+$n\in\{5,10,25,50\}$ and average over five support draws (seeds); the oracle
+powerset is averaged over three. All methods share the same support draw per seed,
+so molecule choice never confounds the source-selection comparison. The predictor
+is the fixed combined-feature shared-trunk MLP with a frozen-trunk linear probe
+(Section~\ref{sec:method:predictor}); selection is scored on the held-out
+validation split and all reported numbers are test-set Spearman's $\rho$ on the
+official OpenADMET test molecules. We use Spearman as the primary metric because
+ADMET decisions rank compounds rather than predict absolute values, and because it
+is robust to the heavy log-skew of the assays; MAE and $R^2$ are reported in the
+appendix.
+
+\paragraph{Main result.}
+Table~\ref{tab:main} summarizes test Spearman averaged over the nine targets,
+together with the fraction of the floor-to-oracle gap each method recovers. Three
+findings stand out.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrrrcc}
+\toprule
+& \multicolumn{4}{c}{Test Spearman by $n$-shot} & & Gap \\
+\cmidrule(lr){2-5}
+Method & $n{=}5$ & $n{=}10$ & $n{=}25$ & $n{=}50$ & Mean & rec.\ \\
+\midrule
+Floor (no transfer)        & 0.053 & 0.076 & 0.091 & 0.115 & 0.084 & 0\% \\
+Random sources             & 0.202 & 0.329 & 0.350 & 0.353 & 0.309 & 51\% \\
+All sources                & 0.390 & 0.468 & 0.482 & 0.480 & 0.455 & 81\% \\
+Heuristic (greedy)         & 0.457 & 0.509 & \textbf{0.531} & 0.508 & 0.501 & 96\% \\
+Agent (corr-only)          & \textbf{0.495} & \textbf{0.549} & 0.530 & 0.508 & \textbf{0.521} & 100\% \\
+Agent (meta-only)          & 0.472 & 0.509 & 0.521 & \textbf{0.521} & 0.506 & 98\% \\
+Agent (full)               & 0.483 & 0.542 & 0.530 & 0.512 & 0.517 & 100\% \\
+\midrule
+Oracle (best subset)       & 0.531 & 0.531 & 0.553 & 0.514 & 0.532 & 100\% \\
+Ceiling (full labels)      & \multicolumn{4}{c}{--- (label budget $\gg n$) ---} & 0.614 & --- \\
+\bottomrule
+\end{tabular}
+\caption{Few-shot transfer on OpenADMET, mean test Spearman over nine targets.
+``Gap rec.'' is the fraction of the floor-to-oracle gap recovered (mean over all
+target $\times$ $n$ cells). The oracle is the powerset subset that scores best on
+the held-out validation split, reported on test; because every selector
+shares that noisy validation signal, the agent can nominally match or slightly
+exceed it (corr-only $100.6\%$, shown as $100\%$). Floor is no-transfer; ceiling
+trains on full target labels and is not a few-shot method. Best few-shot selector
+per column in bold.}
+\label{tab:main}
+\end{table}
+
+\emph{(1) Transfer is decisive, and selection matters on top of it.} Few-shot
+prediction from scratch is essentially useless (floor $0.08$). Any pretraining
+helps enormously --- even a random two-source subset recovers $51\%$ of the gap to
+the oracle, a generic representation effect --- but \emph{which} sources are chosen
+matters: moving from random to all to a selected subset climbs from $51\%$ to
+$81\%$ to $100\%$ of the floor-to-oracle gap. With only $5$--$50$ labels the agent
+reaches $85\%$ of the abundant-label ceiling that uses every target label.
+
+\emph{(2) The harm of bad sources is dilution, not negative transfer.} Pretraining
+on the full pool never drops below the no-transfer floor (0 of 36 target$\times n$
+cells), yet a curated subset beats it everywhere: the oracle exceeds all-source
+pretraining on all $9$ targets and the agent on $8$ of $9$. Adding unrelated assays
+does not poison the representation so much as dilute the signal a few-shot probe can
+extract --- which is precisely why selection, rather than simply gating out harmful
+assays, is worthwhile.
+
+\emph{(3) The agent matches the realistic oracle and the heuristic; its edge is
+over naive pooling and is sharpest at cold start.} The corr-only agent recovers
+essentially all of the floor-to-oracle gap and is statistically tied with the
+oracle, which selects on the same noisy validation signal. Against the
+greedy heuristic the agent is \emph{not} significantly better (Wilcoxon
+$p{=}0.057$ over $36$ target$\times n$ cells; agent ahead in $21/36$), but against
+all-source pretraining it is decisive ($p{<}10^{-4}$; $27/36$). What separates the
+agent from both is the cold start: at $n{=}5$ it scores $0.495$, ahead of the
+heuristic's $0.457$ and all-source's $0.390$, and this margin erodes to a tie by
+$n{=}50$ as accumulating target labels make source choice less critical. Cold start
+is exactly the regime a new assay lives in, so what edge exists lands where it
+matters --- but on OpenADMET, where co-measurement makes correlation a strong
+signal, the agent's quantitative gain over a correlation heuristic is marginal. Its
+distinct value, reasoning from assay biology where correlation is undefined, is the
+subject of the TDC experiments below.
+
+\paragraph{Statistics versus biology.}
+The three agent context conditions are statistically close (corr-only $0.521$, full
+$0.517$, meta-only $0.506$). On OpenADMET this is expected: every endpoint is
+co-measured on shared molecules, so $|$correlation$|$ is a well-estimated and
+strong signal, and assay descriptions add little beyond it --- the meta-only agent,
+with no correlation at all, still recovers $98\%$ of the gap purely from biology,
+confirming the metadata carries real selection signal but is largely redundant with
+correlation here. The regime where metadata should dominate is one where
+correlation is undefined: the mostly molecule-disjoint TDC pool
+(Section~\ref{sec:data}), where source--target pairs share few or no molecules and
+selection must reason over assay biology rather than co-measurement. We treat that
+contrast as the central test of the agent's reasoning and report it next.
+\paragraph{Molecule-disjoint transfer (TDC).}
+We repeat the comparison on the TDC pool --- $22$ ADMET tasks ($13$ classification
+scored by ROC-AUC, $9$ regression by Spearman) whose assays are mostly
+molecule-disjoint, so source--target co-measurement is sparse and $|$correlation$|$
+is often undefined. Two things flip relative to OpenADMET. First, the agent's edge
+over the correlation heuristic now \emph{widens} with support size: it matches or
+beats the heuristic on $12/22$ tasks at $n{=}10$ but $18/22$ at $n{=}50$ --- the
+opposite of OpenADMET, where the margin eroded as labels accumulated --- because the
+agent's in-loop evaluation sharpens with $n$ while a static correlation score does
+not. Second, the gain concentrates on the regression endpoints, where the agent
+leads at every budget ($0.225/0.253/0.296$ across $n{=}10/25/50$ versus the
+heuristic's $0.204/0.240/0.236$), and an ablation pins this on metadata: stripping it
+(corr-only) collapses regression to $0.217$ at $n{=}50$, while the metadata-only
+agent holds $0.282$ and the full agent $0.296$. Where assays barely co-measure,
+small-sample correlation is unreliable and the agent must reason from biology,
+selecting mechanistically related sources (half-life from clearance and
+volume-of-distribution; hepatic clearance from its microsomal counterpart). On the
+classification endpoints, binary-label co-occurrence stays usable and metadata adds
+little --- corr-only is in fact marginally best ($0.715$ vs full $0.703$ at
+$n{=}50$). The reasoning advantage is thus real but task-type-specific: it
+materializes on continuous endpoints where correlation is noisy and assay biology
+disambiguates, exactly the regime OpenADMET's dense co-measurement hides.
+
+\paragraph{Per-endpoint results.}
+Table~\ref{tab:perendpoint} breaks the nine targets out individually (mean over
+$n$, corr-only agent). The aggregate hides a clean split. On the three
+tissue-binding targets the picture is strong: MBPB ($0.70$) and Caco-2 efflux
+($0.45$) are the agent's best cells, where it \emph{exceeds} even the
+oracle ($0.68$, $0.35$) --- the oracle overfits its noisy validation pick while the
+agent's biology-consistent choice generalizes --- and MGMB is saturated
+($0.73\approx$ oracle $0.73$). Two endpoints are honest losses to the heuristic,
+both within noise: MLM~CLint ($0.286$ vs greedy $0.292$) and MPPB ($0.661$ vs
+$0.670$). LogD is the one endpoint where naive all-source pooling ($0.571$) beats
+the agent ($0.538$): as a bulk-lipophilicity measure it correlates broadly with
+most physicochemical sources, so there is little to gain from selecting and
+something to lose from excluding. The largest unrealized headroom is on the
+clearance/lipophilicity targets HLM~CLint (agent $0.358$, oracle $0.425$) and LogD
+($0.538$ vs $0.599$), where the few-shot validation signal is too noisy for any
+selector to recover the best subset. The source sets the agent commits to are
+chemically legible: the two Caco-2 permeability assays select each other, HLM
+clearance pulls in MLM (its cross-species sister) and LogD, KSOL solubility pulls
+LogD, and the three tissue-binding endpoints form a mutually-selecting cluster ---
+textbook ADMET relationships recovered without supervision.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrrrrrr}
+\toprule
+Endpoint & Floor & All & Greedy & Agent & Oracle & Ceiling \\
+\midrule
+KSOL                 & 0.069 & 0.390 & 0.410 & 0.417 & 0.471 & 0.506 \\
+LogD                 & 0.025 & \textbf{0.571} & 0.532 & 0.538 & 0.599 & 0.718 \\
+MLM CLint            & 0.085 & 0.231 & \textbf{0.292} & 0.286 & 0.307 & 0.397 \\
+HLM CLint            & $-$0.001 & 0.297 & 0.332 & 0.358 & 0.425 & 0.557 \\
+Caco-2 Papp A$>$B    & 0.028 & 0.506 & 0.511 & 0.551 & 0.547 & 0.604 \\
+Caco-2 efflux        & 0.122 & 0.279 & 0.419 & \textbf{0.451} & 0.353 & 0.661 \\
+MPPB                 & $-$0.044 & 0.551 & \textbf{0.670} & 0.661 & 0.677 & 0.677 \\
+MBPB                 & 0.152 & 0.630 & 0.624 & \textbf{0.697} & 0.681 & 0.746 \\
+MGMB                 & 0.318 & 0.641 & 0.722 & 0.725 & 0.730 & 0.660 \\
+\bottomrule
+\end{tabular}
+\caption{Per-endpoint test Spearman, mean over $n\in\{5,10,25,50\}$ (agent =
+corr-only). Bold marks the best selector per row. The agent is
+strongest on the tissue-binding targets (MBPB, Caco-2 efflux), where it tops the
+oracle; it loses narrowly to the greedy heuristic on MLM~CLint and MPPB,
+and to naive all-source pooling on the broadly-correlated LogD.}
+\label{tab:perendpoint}
+\end{table}
+
+\paragraph{Agent-design ablation: flat vs.\ structured loop.}
+We compare the default flat loop (propose a whole source set per turn) against the
+structured variant (edit the set one assay at a time, receiving the marginal
+validation change after each \texttt{add}/\texttt{remove}; Section~\ref{sec:method:agent}),
+holding the predictor, context conditions, and evaluation primitive fixed. The two
+are indistinguishable on accuracy: averaged over the nine targets the structured
+loop scores $0.518$/$0.521$/$0.503$ in the corr-only/full/meta-only conditions
+versus $0.521$/$0.517$/$0.506$ for the flat loop --- within $\pm0.003$ everywhere.
+Loop structure is therefore an interpretability choice, not an accuracy lever: the
+structured loop earns its keep by emitting a per-source attribution trace (each
+edit annotated with its marginal effect), which is what the human-in-the-loop demo
+surfaces, while costing nothing in selection quality.
+
+\begin{figure}[h]
+\centering
+\begin{subfigure}[t]{0.49\textwidth}
+  \includegraphics[width=\linewidth]{paper/s1_method_lines.pdf}
+  \caption{Selectors vs.\ few-shot budget.}
+  \label{fig:s1:lines}
+\end{subfigure}\hfill
+\begin{subfigure}[t]{0.49\textwidth}
+  \includegraphics[width=\linewidth]{paper/s1_dilution.pdf}
+  \caption{Best-of-size-$k$ from the oracle.}
+  \label{fig:s1:dilution}
+\end{subfigure}
+\caption{Source selection on OpenADMET. (a) The agent (violet) tracks the
+oracle and the correlation heuristic across $n$, and stays well above naive
+all-source pooling; the gap to all-sources is widest at $n{=}5$. (b) Why selection
+helps: the best subset of size $k$ peaks at $k{\approx}2$--$3$ and then dilutes
+toward the full pool ($k{=}8$), so both too-few and too-many sources hurt and the
+subset size must be set adaptively. Wilcoxon over $36$ target$\times n$ cells:
+agent-vs-all $p{<}10^{-4}$ ($27/36$), agent-vs-greedy $p{=}0.057$ ($21/36$),
+greedy-vs-all $p{=}0.0016$.}
+\label{fig:s1}
+\end{figure}
+
+% Slide-only figure: figures/s1_pertarget_n5.png (per-endpoint bars at n=5);
+% redundant with Table~\ref{tab:perendpoint} in the paper, kept for the deck.
+
+% ---------------------------------------------------------------------------
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Few-shot molecular property prediction.}
+The FS-Mol benchmark established few-shot prediction over a distribution of assays
+as a standard setting \citep{stanley2021fsmol}, and meta-learning methods such as
+property-aware relation networks \citep{wang2021par} and adaptive deep-kernel
+Gaussian processes \citep{chen2023adkfift} learn a transferable initialization or
+similarity metric across many training assays and then adapt to a new one from a
+handful of labels. These methods take the pool of training tasks as given and
+amortize over all of them; the question of \emph{which} prior assays a particular
+new target should draw on is folded into the meta-learner rather than made
+explicit. We instead fix the predictor and treat source selection itself as the
+decision, which makes the choice inspectable and lets a domain expert audit it.
+
+\paragraph{Multi-task ADMET and molecular pretraining.}
+The dominant recipe is to pretrain broadly and fine-tune narrowly. Multi-task
+models such as ADMET-AI fit many ADMET endpoints jointly \citep{swanson2024admetai},
+message-passing networks set strong supervised baselines \citep{m2020chemprop}, and
+self-supervised molecular foundation models pretrain on large unlabeled corpora
+before transfer \citep{ross2022molformer,ahmad2022chemberta2,zhou2023unimol}. The
+shared assumption is that more pretraining data is better, so all available assays
+or molecules are pooled. Our results complicate this: pooling every source assay is
+dilutive, and a curated subset transfers better at few-shot budgets. We keep the
+representation backbone deliberately simple and put the contribution in choosing
+what to pretrain on, not in the architecture.
+
+\paragraph{Transferability estimation.}
+A line of work outside chemistry predicts how well a source task or model will
+transfer to a target without running full fine-tuning, to rank sources cheaply.
+Representative measures include LEEP \citep{nguyen2020leep} and LogME
+\citep{you2021logme}, and Taskonomy maps task-to-task transferability at scale
+\citep{zamir2018taskonomy}. Our correlation heuristic is a
+cheap transferability score in this spirit, and our oracle powerset is the
+exhaustive ground truth such scores approximate; the agent goes beyond a fixed
+score by combining statistics with assay metadata and an in-loop evaluation,
+which is what lets it win in the regime where co-measurement statistics are
+undefined.
+
+\paragraph{Agentic LLM workflows in chemistry.}
+LLM agents have been used to orchestrate chemistry: ChemCrow routes a language model
+over external cheminformatics and synthesis tools \citep{bran2024chemcrow}, and
+Coscientist drives autonomous experimentation in the wet lab
+\citep{boiko2023coscientist}. These systems use the LLM as a planner over physical
+or software \emph{actions}. We use it differently --- as a selector inside a machine
+learning pipeline, reasoning over assay biology and statistics to decide what to
+transfer from, with a quantitative evaluation tool grounding each step and the
+downstream predictor held fixed. The agent's output is not an action in the world
+but an explained modeling decision a chemist can accept or override.
+
+% ---------------------------------------------------------------------------
+\section{Conclusion}
+\label{sec:conclusion}
+
+We treated the choice of transfer sources as an explicit, per-target decision and
+showed it matters: at few-shot budgets a curated source subset beats pooling all
+available assays on $8$ of $9$ OpenADMET targets, and an exhaustive powerset oracle
+confirms that the best subset is target-specific and not read off any single
+statistic. An LLM agent that reasons over source statistics and assay metadata,
+evaluates candidates in-loop, and commits with a rationale reaches this oracle and
+significantly outperforms all-source pretraining ($p<10^{-4}$). Its advantage over a
+correlation heuristic is real but narrow on a benchmark where every endpoint is
+co-measured ($p{=}0.06$, concentrated at $n{=}5$); the agent's durable value there is
+a chemist-auditable justification for each choice rather than a headline accuracy
+gain. The reasoning advantage proper appears on the larger, molecule-disjoint TDC
+pool, where co-measurement statistics are undefined and the agent's edge over the
+heuristic widens with support size.
+
+Two extensions probe how far the agent reaches. Letting a single agent drive the
+entire pipeline---sources, acquisition, and budget---recovers $96\%$ of the powerset
+oracle on the three sparsest endpoints ($+56\%$ over no-transfer), matching a
+hand-built greedy search and surpassing it on the hardest target, which shows the
+decision can be automated end-to-end rather than scripted. Pushing the same agent
+onto molecule \emph{acquisition}---choosing which molecules to label first for a
+target with no existing data---is where it stops helping: a label-free
+representative-sampling heuristic ($k$-medoids in the source-conditioned embedding) is
+the strong baseline, and the agent matches but does not beat it, contributing named,
+chemically-justified picks rather than higher accuracy. We read this as a boundary on
+where LLM reasoning pays off in this pipeline: it adds most when the decision is
+combinatorial and metadata-rich (which assays to transfer) and least when a geometric
+criterion already captures the objective (which molecules are representative).
+Closing the remaining gap to the oracle---label-aware acquisition, per-(assay,
+molecule) measurement planning, and mechanism-aware metadata---is the natural next
+step.
+
+% ---------------------------------------------------------------------------
+\clearpage
+\appendix
+\etocsetnexttocdepth{subsection}
+\etocsettocstyle{\section*{Appendix Contents}}{}
+\localtableofcontents
+\bigskip
+
+\section{Dataset Details}
+\label{app:data}
+
+We use three public ADMET datasets. OpenADMET-ExpansionRx is the core dataset;
+Biogen and ASAP serve as external transfer sources with partially overlapping
+endpoints and distinct chemistry. The three draw on different molecule
+collections (no shared molecules across datasets). Within OpenADMET the official
+train/test split is molecule-disjoint and reflects a temporal series split:
+late-stage molecules are predicted from earlier-stage data of the same campaigns.
+
+\paragraph{OpenADMET-ExpansionRx.}
+Real lead-optimization ADMET measurements from RNA-targeted drug-discovery
+campaigns by Expansion Therapeutics, released through the OpenADMET blind
+challenge (finalized 19 Jan.\ 2026; CC-BY-4.0).\footnote{\url{https://huggingface.co/datasets/openadmet/openadmet-expansionrx-challenge-data}}
+5326 train / 2282 test molecules (7618 in the \emph{raw} release, which retains
+out-of-range ``$>$''/``$<$'' modifiers). Nine endpoints, plus Rat Liver
+Microsomal (RLM) CLint in the raw release only. Labels are sparse: each molecule
+carries on average 4.7 of 9 endpoints. Table~\ref{tab:openadmet} lists
+per-endpoint train coverage, which spans KSOL (96\%) down to MGMB (4\%) and
+defines the data-rich pretraining pool vs.\ the data-poor transfer targets.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrr}
+\toprule
+Endpoint & Train coverage & Role \\
+\midrule
+KSOL (kinetic solubility, \textmu M)        & 96\% & source \\
+LogD                                        & 95\% & source \\
+MLM CLint (mL/min/kg)                       & 85\% & source \\
+HLM CLint (mL/min/kg)                       & 71\% & source \\
+Caco-2 Papp A$>$B ($10^{-6}$ cm/s)          & 41\% & source \\
+Caco-2 efflux ratio                         & 41\% & source \\
+MPPB (\% unbound)                           & 24\% & target \\
+MBPB (\% unbound)                           & 18\% & target \\
+MGMB (\% unbound)                           & 4\%  & target \\
+RLM CLint (mL/min/kg, raw only)             & 8\%  & target \\
+\bottomrule
+\end{tabular}
+\caption{OpenADMET-ExpansionRx endpoints and train-set coverage.
+M(P/B/G)B = mouse plasma / brain / gastrocnemius-muscle binding (\% unbound);
+CLint = intrinsic clearance (liver-microsomal metabolic stability).}
+\label{tab:openadmet}
+\end{table}
+
+\paragraph{Biogen (Fang et al.).}
+Public Biogen ADME collection \citep{fang2023biogen}: 3521 molecules, six
+log-transformed endpoints (HLM and RLM CLint, MDR1-MDCK efflux ratio, solubility
+at pH 6.8, human and rat plasma-protein binding). Plasma-protein-binding columns
+are very sparse ($\sim$5\%); metabolic-stability and efflux endpoints are well
+covered ($>$75\%). Shares the HLM/RLM/solubility/PPB concepts with OpenADMET,
+making it a natural source for those targets.
+
+\paragraph{ASAP antiviral ADMET.}
+ASAP Discovery antiviral ADMET set, from the ASAP--Polaris--OpenADMET
+antiviral challenge.\footnote{\url{https://polarishub.io/datasets/asap-discovery/antiviral-admet-2025-unblinded}}
+560 molecules (434 train / 126 test) with five endpoints (HLM, MLM, KSOL, LogD,
+and permeability, reported as the MDR1-MDCKII efflux assay).
+Smaller and chemically distinct (antiviral series), useful as a distribution-shift
+transfer source for the shared LogD/KSOL/HLM/MLM endpoints.
+
+\paragraph{TDC ADMET Group (larger task pool).}
+The Therapeutics Data Commons ADMET benchmark group \citep{huang2021tdc}: 22
+ADMET datasets (13 binary classification, 9 regression) spanning the five ADMET
+stages -- absorption, distribution, metabolism, excretion, toxicity -- each a
+\emph{separate} assay with its own molecule collection and canonical scaffold
+splits. Sizes range from 475 (DILI) to 13{,}130 (CYP2D6 inhibition) molecules.
+Unlike the three datasets above, where endpoints are co-measured on overlapping
+molecules so that target--source label correlation is directly computable, most
+TDC task pairs share few or no molecules, so target--source correlation is
+undefined for them. The exception is illuminating: assays drawn from the same
+source release (e.g.\ the AstraZeneca lipophilicity / PPBR / clearance sets)
+share hundreds of compounds, so molecule overlap tracks \emph{data provenance,
+not biological relatedness}. A correlation heuristic therefore sees signal only
+within provenance clusters and is blind across them; source selection must
+instead reason over the biology encoded in each task's metadata (assay
+description, species/system, measured property; we attach the official TDC
+descriptions and references). This is the regime where metadata reasoning,
+rather than a correlation heuristic, becomes necessary. We use TDC as a larger,
+metadata-rich candidate pool for the task-selection agent.
+Table~\ref{tab:tdc} groups the 22 tasks.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Stage & Regression tasks & Classification tasks \\
+\midrule
+Absorption   & Caco2, Lipophilicity, Solubility & HIA, Pgp-inh., Bioavailability \\
+Distribution & PPBR, VDss                       & BBB \\
+Metabolism   & --                               & CYP\{2C9,2D6,3A4\} inh.\ \& sub. \\
+Excretion    & Half-life, Cl-hepatocyte, Cl-microsome & -- \\
+Toxicity     & LD50                             & hERG, Ames, DILI \\
+\bottomrule
+\end{tabular}
+\caption{TDC ADMET Group: 22 ADMET assays (9 regression, 13 classification),
+mostly molecule-disjoint, used as a larger candidate pool for source selection.}
+\label{tab:tdc}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Experimental Setup}
+\label{app:setup}
+
+\paragraph{Featurizer.}
+Every molecule is mapped to a fixed $2248$-dimensional vector: a $2048$-bit Morgan
+(ECFP) fingerprint at radius $2$ concatenated with the $\sim\!200$ RDKit 2D
+descriptors (the full \texttt{Descriptors.descList}; molecular weight, \mbox{cLogP},
+TPSA, ring and H-bond counts, etc.). Features are computed once and cached. Columns
+are standardized (zero mean, unit variance) on the training pool; molecules whose
+SMILES fail to parse are dropped.
+
+\paragraph{Predictor and transfer recipe.}
+The shared trunk is a multilayer perceptron $2248\!\to\!512\!\to\!128$ with ReLU and
+dropout $0.1$, carrying one linear regression head per source assay. Given a source
+subset $S$, we train the trunk by masked multi-task regression on the full source
+labels (Adam, learning rate $10^{-3}$, weight decay, $200$ epochs; the per-molecule
+loss is averaged only over the assays in $S$ that molecule was measured on). We then
+discard the heads, freeze the trunk, and fit a ridge probe ($\alpha{=}1.0$) on the
+$128$-dimensional representation using the $n$ target labels. The no-transfer
+\emph{floor} fits the same ridge probe on the raw standardized features (no trunk);
+the abundant-label \emph{ceiling} trains the same architecture end-to-end on all
+target labels ($300$ epochs). Trunks are cached on disk keyed by a hash of
+(source set, feature/architecture config, seed), so each distinct source set is
+pretrained exactly once and reused across every selector and seed.
+
+\paragraph{Few-shot protocol and metrics.}
+We sweep support sizes $n\in\{5,10,25,50\}$. Each selector is evaluated over five
+few-shot seeds ($0$--$4$); the powerset oracle, being the most expensive, uses three
+($0$--$2$). The $n$ support molecules are drawn from the target's training split, a
+disjoint validation slice ($\leq\!300$ molecules) provides the selection signal, and
+all numbers are reported on the official molecule-disjoint test split. Regression
+endpoints are scored by Spearman's $\rho$ (and MAE/$R^2$); the TDC classification
+tasks by ROC-AUC. Strictly-positive, right-skewed assays are modeled in $\log_{10}$
+space (Section~\ref{app:data}); metrics are computed after clipping predictions to
+the training label range, which leaves rank metrics unchanged.
+
+\paragraph{Baselines.}
+\emph{floor} (no transfer), \emph{all} (pretrain on every other assay),
+\emph{random-$k$} (a random $k$-subset, $k\in\{2,3\}$), \emph{heuristic} (rank
+candidates by $|$correlation$|$ to the target and co-measurement count, take the top
+few), \emph{greedy} (forward selection on the validation signal), \emph{oracle} (best
+subset over the powerset, chosen on validation), and \emph{ceiling} (abundant-label
+upper bound). The acquisition study additionally compares label-free selectors
+(random, farthest-first, $k$-medoids, V-optimal) and a label-aware query-by-committee
+variant (implemented; not run in the reported sweeps).
+
+\paragraph{LLM agent.}
+The selector is \texttt{Llama-3.3-70B-Instruct} served through CSC's Aitta inference
+gateway. The agent runs an evaluate-then-finalize loop (default $\leq\!6$ steps): it
+reads candidate-source statistics and assay metadata, calls the evaluation primitive
+on proposed subsets (validation only --- the test set is never exposed), and emits a
+final subset with a rationale; a structured variant edits the set one assay at a time
+and returns a per-source attribution trace. Calls retry with exponential backoff to
+absorb gateway rate limits. The autoresearch and sandbox-acquisition agents extend
+this with a ReAct python sandbox (NumPy/scikit-learn/RDKit, a wall-clock timeout, and
+no access to the test set or target labels), and use up to $14$ and $5$ steps
+respectively.
+
+% ---------------------------------------------------------------------------
+\section{Computational Cost}
+\label{app:compute}
+
+All compute ran on a single LUMI-G slice: one AMD MI250X GCD (one
+\texttt{small-g} GPU), $8$ CPU cores, $32$\,GB RAM. The dominant one-time cost is the
+powerset oracle, which pretrains one trunk per distinct source subset --- the union
+of per-target powersets covers $\approx\!2^{9}$ subsets of the nine endpoints --- on
+the order of a few GPU-hours. Because every trunk is checkpointed and keyed by source
+set, all later experiments (heuristic, agent, acquisition, autoresearch) reuse these
+checkpoints, so a single few-shot evaluation reduces to a sub-second ridge fit and the
+marginal cost of each study is dominated by LLM gateway latency rather than GPU time.
+Table~\ref{tab:compute} lists measured wall-clock for the agentic runs.
+
+\begin{table}[h]
+\centering
+\small
+\begin{tabular}{lrl}
+\toprule
+Run & Cells & Wall-clock (1 GCD) \\
+\midrule
+Powerset oracle + floor/ceiling/all/random/greedy & $9$ targets $\times$ powerset & a few GPU-h (one-time, cached) \\
+Source-selection agent (per target $\times$ $n$ $\times$ seed $\times$ context) & cached trunks & sub-second probe + API \\
+Autoresearch (3 sparse targets $\times$ 3 seeds, ReAct) & $9$ & $\sim\!11$ min \\
+Cold-start acquisition (random / $k$-medoids / agent / per-mol) & $108\times4$ & $\sim\!50$ min \\
+Cold-start sandbox agent (ReAct over the embedding) & $108$ & $\sim\!50$ s / cell \\
+\bottomrule
+\end{tabular}
+\caption{Measured wall-clock on one LUMI MI250X GCD. GPU time is dominated by the
+one-time, cached trunk pretraining; the agentic studies are API-latency bound. A
+``cell'' is one (target, $n$-shot, seed) configuration. LLM inference runs on CSC's
+shared Aitta gateway and incurs no GPU billing on our allocation.}
+\label{tab:compute}
+\end{table}
+
+\paragraph{Reproducibility.}
+The deterministic components --- featurization, trunk pretraining, ridge probes, and
+the label-free heuristics/acquisition --- are fully seeded and reproduce exactly from
+the cached checkpoints. The LLM-driven runs (source-selection agent, autoresearch,
+sandbox acquisition) are not bit-reproducible because the gateway is non-deterministic;
+we report them over multiple seeds and, for the autoresearch capstone, treat the
+result as a proof of concept rather than a benchmark number.
+
+% ---------------------------------------------------------------------------
+\bibliographystyle{plainnat}
+\bibliography{references}
+
+\end{document}

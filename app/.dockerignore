@@ -1,0 +1,13 @@
+# lean torch-free image: only module/, app/, and two small results dirs are COPYed
+.git
+notebooks
+paper
+slurm
+scripts
+figures
+checkpoints
+data
+__pycache__
+*.pyc
+.ipynb_checkpoints
+results/results

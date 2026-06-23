@@ -1,0 +1,3 @@
+# aitta client + OpenAI-compatible SDK (pinned to the version CSC's course uses)
+openai==1.66.5
+aitta-client
