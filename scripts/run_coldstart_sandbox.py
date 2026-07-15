@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from module.acquire import acquire
 from module.agent_acquire_sandbox import acquire_agent_sandbox
 from module.bench_pf import PretrainFinetuneBench
 from module.data import ENDPOINTS
@@ -33,21 +34,33 @@ def run(args):
     summary = []
     sel_f = open(out / "selections.jsonl", "a")
 
+    label = "agent_sandbox_even" if args.even else "agent_sandbox"
     for target in targets:
         srcs = [e for e in ENDPOINTS if e != target]  # all other endpoints (label-free)
         for n in args.n_shots:
             for sd in args.seeds:
                 t0 = time.time()
                 ag = acquire_agent_sandbox(bench, target, srcs, n, sd, model_name=args.model,
-                                           max_steps=args.max_steps)
+                                           max_steps=args.max_steps, even=args.even)
                 dt = time.time() - t0
                 res = bench.evaluate_transfer(target, srcs, n, sd, support_idx=ag["support_idx"])
-                summary.append({"method": "agent_sandbox", "target": target, "n_shot": n, "seed": sd,
+                summary.append({"method": label, "target": target, "n_shot": n, "seed": sd,
                                 "test_spearman": res["test"]["spearman"], "test_mae": res["test"]["mae"],
                                 "n_steps": len(ag["trace"])})
-                sel_f.write(json.dumps({"method": "agent_sandbox", "target": target, "n_shot": n,
+                # decision logging: which heuristic (if any) the final pick reproduces, and which
+                # baseline functions the agent actually called in its REPL trace
+                _, rep = bench.pool_representation(target, srcs, kind="trunk")
+                picks = set(int(i) for i in ag["indices"])
+                matched = next((m for m in ("kmedoids", "farthest_first", "doptimal")
+                                if picks == {int(i) for i in acquire(rep, n, m, sd)}), "custom")
+                tools = sorted({m for tr in ag["trace"] if isinstance(tr.get("parsed"), dict)
+                                for m in ("kmedoids", "farthest_first", "doptimal")
+                                if m in str(tr["parsed"].get("code", ""))})
+                sel_f.write(json.dumps({"method": label, "target": target, "n_shot": n,
                                         "seed": sd, "indices": ag["indices"],
-                                        "rationale": ag["rationale"], "n_steps": len(ag["trace"])}) + "\n")
+                                        "matched_method": matched, "self_reported": ag.get("chosen_method", ""),
+                                        "tools_called": tools, "rationale": ag["rationale"],
+                                        "n_steps": len(ag["trace"])}) + "\n")
                 sel_f.flush()
                 print(f"[{target} n={n} s={sd}] steps={len(ag['trace'])} {dt:.0f}s done", flush=True)
 
@@ -70,13 +83,18 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--ckpt-dir", default=None)
     p.add_argument("--feat-cache-dir", default=None)
+    p.add_argument("--even", action="store_true",
+                   help="even-handed sandbox prompt (kmedoids/farthest_first/doptimal presented equally)")
     p.add_argument("--smoke", action="store_true")
     args = p.parse_args()
+    if args.even and args.out_dir == "results/coldstart_sandbox":
+        args.out_dir = "results/coldstart_sandbox_even"
     if args.smoke:
         args.targets = ["MBPB"]
         args.n_shots = [10]
         args.seeds = [0]
-        args.out_dir = "results/_smoke_coldstart_sandbox"
+        args.out_dir = ("results/_smoke_coldstart_sandbox_even" if args.even
+                        else "results/_smoke_coldstart_sandbox")
     run(args)
 
 

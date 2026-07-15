@@ -20,7 +20,7 @@ import traceback
 
 import numpy as np
 
-from module.acquire import farthest_first, kmedoids, voptimal
+from module.acquire import farthest_first, kmedoids, doptimal
 from module.agent import _chat, _parse
 from module.aitta import get_client
 from module.data import ENDPOINTS, SMILES_COL
@@ -40,7 +40,7 @@ You have a persistent Python REPL. Available in the namespace:
                   (the target column is absent). NaN = unmeasured.
   desc         -- pd.DataFrame (n_pool rows): RDKit descriptors (MolWt, MolLogP, TPSA, HBD, HBA, RotB)
   n_shot, target, np, pd, sklearn, scipy, Chem
-  kmedoids(rep, k, seed) / farthest_first(rep, k, seed) / voptimal(rep, k, seed)
+  kmedoids(rep, k, seed) / farthest_first(rep, k, seed) / doptimal(rep, k, seed)
        -> positions into rep (0..n_pool-1). These ARE the baselines; you may call, inspect, or modify them.
 
 The baseline to beat is kmedoids(rep, n_shot, seed): representative medoids spanning the embedding.
@@ -57,6 +57,48 @@ Each turn output EXACTLY ONE JSON object, nothing else:
   {"thought": "...", "tool": "run_python", "code": "sel = kmedoids(rep, n_shot, 0); print(sel)"}
   {"thought": "...", "tool": "finalize", "indices": [3, 8, 12], "rationale": "<=60 words, chemist-facing"}
 finalize.indices must be n_shot unique ints in 0..n_pool-1. Output ONLY the JSON."""
+
+
+_SYS_EVEN = """You are an experimental-design agent choosing which molecules a chemist should MEASURE
+FIRST for a TARGET assay with ZERO existing labels (cold start). Pick n_shot molecules from a
+candidate pool using ONLY chemistry + the pool's learned representation -- you have NO target labels
+and NO way to test a selection, so reason from structure, not feedback.
+
+You have a persistent Python REPL. Available in the namespace:
+  rep          -- np.ndarray (n_pool x d): the pool's representation (embedding learned from the
+                  OTHER assays)
+  smiles       -- list[str], length n_pool (aligned to rep rows)
+  other_assays -- pd.DataFrame (n_pool rows): each molecule's measured values on the OTHER assays
+                  (the target column is absent). NaN = unmeasured.
+  desc         -- pd.DataFrame (n_pool rows): RDKit descriptors (MolWt, MolLogP, TPSA, HBD, HBA, RotB)
+  n_shot, seed, target, np, pd, sklearn, scipy, Chem
+
+Three principled label-free selection strategies are available as callable functions. NONE is
+privileged -- they optimise DIFFERENT objectives, and which one best informs the predictor depends on
+the pool's chemistry:
+  kmedoids(rep, k, seed)       -- representative medoids: k typical exemplars spanning the embedding
+                                  (coverage by typicality; robust when the pool is homogeneous).
+  farthest_first(rep, k, seed) -- max-min spread: greedily most-distant points (coverage by spread;
+                                  reaches the edges of chemical space, can pick outliers).
+  doptimal(rep, k, seed)       -- greedy D-optimal design: sequentially takes the highest-leverage
+                                  point, i.e. the one the current fit is least certain about
+                                  (most informative directions; favours spread-out, high-leverage picks).
+Each returns positions into rep (0..n_pool-1). You may call any of them, compare their picks, refine,
+or combine. Adopting ONE strategy's output AS-IS is a perfectly valid final answer if you judge it best.
+
+Your job is to REASON about which objective fits THIS pool and finalize the n_shot molecules. For a
+heterogeneous / widely-spread pool, a design or spread objective may inform the predictor better than
+typical medoids; for a homogeneous pool, representative medoids may generalise better. Inspect the
+embedding / descriptors / other-assay profiles if it helps you decide.
+
+Be efficient: SMALL, FAST snippets (vectorized numpy); the REPL has a hard ~25s per-call timeout. Very
+few steps -- inspect once or twice, then finalize.
+
+Each turn output EXACTLY ONE JSON object, nothing else:
+  {"thought": "...", "tool": "run_python", "code": "km=kmedoids(rep,n_shot,seed); vo=doptimal(rep,n_shot,seed); print(km, vo)"}
+  {"thought": "...", "tool": "finalize", "indices": [3, 8, 12], "method": "doptimal", "rationale": "<=60 words"}
+finalize.indices must be n_shot unique ints in 0..n_pool-1. "method" = the strategy you based the pick
+on ("kmedoids"/"farthest_first"/"doptimal"/"custom"). Output ONLY the JSON."""
 
 
 class _Timeout(Exception):
@@ -95,7 +137,7 @@ def _build_ns(bench, target, pool, rep):
         "rep": np.asarray(rep), "smiles": smiles,
         "other_assays": sub[others].reset_index(drop=True),
         "desc": _descriptors(smiles), "n_shot": None, "target": target,
-        "kmedoids": kmedoids, "farthest_first": farthest_first, "voptimal": voptimal,
+        "kmedoids": kmedoids, "farthest_first": farthest_first, "doptimal": doptimal,
     }
 
 
@@ -118,18 +160,19 @@ def _run_python(ns, code, exec_timeout=60):
 
 def acquire_agent_sandbox(bench, target, sources, n_shot, seed,
                           model_name="meta-llama/Llama-3.3-70B-Instruct", max_steps=5,
-                          exec_timeout=25, verbose=False) -> dict:
+                          exec_timeout=25, verbose=False, even=False) -> dict:
     pool, rep = bench.pool_representation(target, sources, kind="trunk")
     ns = _build_ns(bench, target, pool, rep)
     ns["n_shot"] = int(n_shot)
+    ns["seed"] = int(seed)  # so `kmedoids(rep, n_shot, seed)` reproduces the baseline exactly
     n_pool = len(pool)
 
     client, model = get_client(model_name)
     _chat(client, model, [{"role": "user", "content": "ping"}], max_retries=8, base_delay=20.0)
-    messages = [{"role": "system", "content": _SYS},
+    messages = [{"role": "system", "content": _SYS_EVEN if even else _SYS},
                 {"role": "user", "content":
                  f"target={target}, n_pool={n_pool}, n_shot={n_shot}, seed={seed}. Begin. Your move (JSON):"}]
-    trace, indices, rationale = [], None, ""
+    trace, indices, rationale, chosen_method = [], None, "", ""
     for step in range(max_steps):
         raw = _chat(client, model, messages)
         obj = _parse(raw)
@@ -145,6 +188,7 @@ def acquire_agent_sandbox(bench, target, sources, n_shot, seed,
             idx = obj.get("indices", [])
             indices = [int(i) for i in idx if isinstance(i, (int, float)) and 0 <= int(i) < n_pool]
             rationale = obj.get("rationale", "")
+            chosen_method = str(obj.get("method", ""))
             if len(set(indices)) >= n_shot:
                 break
             messages.append({"role": "user", "content":
@@ -170,4 +214,4 @@ def acquire_agent_sandbox(bench, target, sources, n_shot, seed,
                 break
     sel = sel[:n_shot]
     return {"support_idx": pool[np.array(sel, dtype=np.int64)], "indices": sel,
-            "rationale": rationale, "trace": trace}
+            "rationale": rationale, "chosen_method": chosen_method, "trace": trace}

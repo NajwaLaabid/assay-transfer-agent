@@ -67,6 +67,7 @@ class TDCMLPTransferBench:
     def _load_arrays(self) -> None:
         raw = {}
         union_tr = []
+        self.smiles = {}  # target-train SMILES, aligned to Xtr rows (for acquisition agents)
         for t in self.tasks:
             tr = pd.concat(
                 [pd.read_csv(TDC_DIR / t / "train.csv"), pd.read_csv(TDC_DIR / t / "valid.csv")],
@@ -78,6 +79,7 @@ class TDCMLPTransferBench:
             ytr = tr[LABEL_COL].values.astype(float)[vtr]
             yte = te[LABEL_COL].values.astype(float)[vte]
             raw[t] = (Xtr[vtr], ytr, Xte[vte], yte)
+            self.smiles[t] = list(np.asarray(tr[SMILES_COL].astype(str))[vtr])
             union_tr.append(Xtr[vtr])
 
         self._scaler = StandardScaler().fit(np.vstack(union_tr))
@@ -94,6 +96,20 @@ class TDCMLPTransferBench:
     @property
     def all_sources(self) -> list[str]:
         return list(self.tasks)
+
+    def pool_representation(self, target: str, sources, kind: str = "trunk"):
+        """Candidate-pool rows (target-train molecules) + their representation, for the
+        acquisition step. kind='trunk' = frozen source-pretrained-trunk embedding,
+        'raw' = scaled ECFP. No target labels touched."""
+        Xtr = self.data[target]["Xtr"].to(self.device)
+        pool = np.arange(Xtr.shape[0])
+        if kind == "raw":
+            return pool, Xtr.cpu().numpy()
+        sources = [s for s in sources if s != target and s in set(self.tasks)]
+        net = self._pretrain_trunk(sources) if sources else _MultiTaskMLP(Xtr.shape[1], 1).to(self.device)
+        with torch.no_grad():
+            rep = net.represent(Xtr).cpu().numpy()
+        return pool, rep
 
     # --- stats: metadata + predictive proxy correlation ---------------------------
     def _src_pred_on(self, src: str, target: str) -> np.ndarray:
@@ -191,7 +207,8 @@ class TDCMLPTransferBench:
         ])
         return sup
 
-    def evaluate_transfer(self, target: str, sources, n_shot: int = 30, seed: int = 0) -> dict:
+    def evaluate_transfer(self, target: str, sources, n_shot: int = 30, seed: int = 0,
+                          support_idx=None) -> dict:
         sources = [s for s in sources if s != target and s in set(self.tasks)]
         d = self.data[target]
         ytr, yte = d["ytr"], d["yte"]
@@ -199,7 +216,10 @@ class TDCMLPTransferBench:
         clf = self.is_clf[target]
 
         rng = np.random.default_rng(seed)
-        sup = self._draw_support(ytr, n_shot, rng, clf)
+        if support_idx is None:
+            sup = self._draw_support(ytr, n_shot, rng, clf)
+        else:
+            sup = np.asarray(support_idx, dtype=np.int64)
 
         net = (_MultiTaskMLP(Xtr.shape[1], 1).to(self.device)
                if not sources else self._pretrain_trunk(sources))

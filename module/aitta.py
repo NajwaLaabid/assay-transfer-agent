@@ -24,7 +24,7 @@ import openai
 from aitta_client import Client, Model, StaticAccessTokenSource
 
 AITTA_API_URL = "https://api-staging-aitta.2.rahtiapp.fi"
-DEFAULT_MODEL = os.environ.get("AITTA_MODEL", "LumiOpen/Llama-Poro-2-70B-Instruct")
+DEFAULT_MODEL = os.environ.get("AITTA_MODEL", "meta-llama/Llama-3.3-70B-Instruct")
 
 
 def _resolve_key(model_name: str, api_key: str | None) -> str:

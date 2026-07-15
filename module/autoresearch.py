@@ -46,7 +46,7 @@ You work in a ReAct loop. Each turn output EXACTLY ONE JSON object, nothing else
 Tools:
 - inspect_data / source_stats: orient yourself (free, no labels leaked).
 - evaluate: returns VALIDATION Spearman/MAE for a config (acquire in {random, farthest_first, kmedoids,
-  voptimal}). This is your only experimental signal -- the test set is hidden until you finalize.
+  doptimal}). This is your only experimental signal -- the test set is hidden until you finalize.
 - run_python: a persistent Python REPL. Available: `train` (DataFrame of train SMILES+labels),
   `target`, `ENDPOINTS`, `featurize(smiles_list)->array`, `research_eval(sources, n_shot, seed=0,
   acquire='random')->dict(val metrics)`, and np/pd/torch/sklearn/rdkit. Use it to test your own
@@ -98,7 +98,7 @@ class ResearchSession:
                 "value_median": round(float(y.median()), 3),
                 "no_transfer_floor_val_spearman": round(self._floor, 3),
                 "candidate_sources": {e: {k: META[e][k] for k in ("stage", "unit")} for e in cands},
-                "acquire_methods": ["random", "farthest_first", "kmedoids", "voptimal"]}
+                "acquire_methods": ["random", "farthest_first", "kmedoids", "doptimal"]}
 
     def source_stats(self):
         st = self.bench.candidate_stats(self.target)

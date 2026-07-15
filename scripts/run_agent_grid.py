@@ -23,8 +23,7 @@ from module.agent import select_sources
 
 SPARSE_TARGETS = ["MGMB", "MBPB", "MPPB"]
 
-# mechanism flag conflates transfer-mechanism x pool-size; map to {mech}{pool} file tag
-MECH_TAG = {"stack": "stack8", "mlp": "mlp8", "pool": "stack19", "poolmlp": "mlp19"}
+MECH_TAG = {"stack": "stack8", "mlp": "mlp8"}
 
 
 def make_bench(mechanism: str):
@@ -34,12 +33,6 @@ def make_bench(mechanism: str):
     if mechanism == "mlp":
         from module.transfer_mlp import MLPTransferBench
         return MLPTransferBench()
-    if mechanism == "pool":
-        from module.transfer_pool import PoolTransferBench
-        return PoolTransferBench()
-    if mechanism == "poolmlp":
-        from module.transfer_pool_mlp import PoolMLPTransferBench
-        return PoolMLPTransferBench()
     raise ValueError(mechanism)
 
 
@@ -51,7 +44,7 @@ def main() -> None:
     p.add_argument("--model", default="meta-llama/Llama-3.3-70B-Instruct")
     p.add_argument("--max-steps", type=int, default=5)
     p.add_argument("--decide-seed", type=int, default=0)
-    p.add_argument("--mechanism", choices=["stack", "mlp", "pool", "poolmlp"], default="stack")
+    p.add_argument("--mechanism", choices=["stack", "mlp"], default="stack")
     p.add_argument("--out", type=Path, default=None)
     args = p.parse_args()
 

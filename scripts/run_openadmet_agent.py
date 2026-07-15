@@ -56,16 +56,11 @@ def run(args):
     common = dict(features=args.features, select_split=args.select_split,
                   pretrain_epochs=args.pretrain_epochs, seed=args.seed,
                   ckpt_dir=args.ckpt_dir, feat_cache_dir=args.feat_cache_dir)
-    if args.pool:
-        from module.bench_pf_pool import EXTERNAL_SOURCES, PooledPretrainFinetuneBench
-        bench = PooledPretrainFinetuneBench(
-            external_sources=list(EXTERNAL_SOURCES), external_stat=args.external_stat, **common)
-    else:
-        bench = PretrainFinetuneBench(**common)
+    bench = PretrainFinetuneBench(**common)
     targets = args.targets or ENDPOINTS
     select_fn = select_sources_structured if args.loop == "structured" else select_sources_openadmet
     base_tag = "refined" if args.loop == "structured" else "agent"
-    tag = f"pool_{args.external_stat}_{base_tag}" if args.pool else base_tag
+    tag = base_tag
     if args.system_variant != "default":
         tag = f"{tag}_sys-{args.system_variant}"
     sel_f = open(out / "selections.jsonl", "a")
@@ -125,8 +120,6 @@ def main():
     p.add_argument("--max-steps", type=int, default=6)
     p.add_argument("--loop", default="flat", choices=["flat", "structured"])
     p.add_argument("--system-variant", default="default", choices=["default", "terse", "persona"])
-    p.add_argument("--pool", action="store_true", help="expanded ASAP/Biogen source pool")
-    p.add_argument("--external-stat", default="predictive", choices=["predictive", "coldstart"])
     p.add_argument("--features", default="combined")
     p.add_argument("--select-split", default="val", choices=["val", "cv"])
     p.add_argument("--pretrain-epochs", type=int, default=200)

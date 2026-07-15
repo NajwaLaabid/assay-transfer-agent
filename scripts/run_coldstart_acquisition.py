@@ -8,6 +8,8 @@ to train the probe and score on test. Methods compared:
 
   random      -- label-free, representation-blind baseline
   kmedoids    -- label-free heuristic (representative molecules in the all-source trunk space)
+  farthest_first -- label-free, greedy max-min spread in the trunk space
+  doptimal    -- label-free greedy optimal-design (max-leverage) heuristic
   agent       -- LLM allocates the budget across chemical-space clusters (cluster-level)
   agent_permol-- LLM NAMES the exact molecules + a chemical reason each (demo gold)
 
@@ -55,30 +57,31 @@ def run(args):
                 pool, rep = bench.pool_representation(target, srcs, kind="trunk")
 
                 # label-free baselines
-                for m in ("random", "kmedoids"):
+                for m in ("random", "kmedoids", "farthest_first", "doptimal"):
                     idx = pool[acquire(rep, n, m, sd)]
                     rho, mae = score(target, srcs, n, sd, idx)
                     summary.append({"method": m, "target": target, "n_shot": n, "seed": sd,
                                     "test_spearman": rho, "test_mae": mae})
 
-                # agent: cluster-budget allocation
-                ag = acquire_agent(bench, target, srcs, n, sd, model_name=args.model,
-                                   n_clusters=args.n_clusters)
-                rho, mae = score(target, srcs, n, sd, ag["support_idx"])
-                summary.append({"method": "agent", "target": target, "n_shot": n, "seed": sd,
-                                "test_spearman": rho, "test_mae": mae})
-                sel_f.write(json.dumps({"method": "agent", "target": target, "n_shot": n,
-                                        "seed": sd, "allocation": ag["allocation"],
-                                        "rationale": ag["rationale"]}) + "\n")
+                if not args.baselines_only:
+                    # agent: cluster-budget allocation
+                    ag = acquire_agent(bench, target, srcs, n, sd, model_name=args.model,
+                                       n_clusters=args.n_clusters)
+                    rho, mae = score(target, srcs, n, sd, ag["support_idx"])
+                    summary.append({"method": "agent", "target": target, "n_shot": n, "seed": sd,
+                                    "test_spearman": rho, "test_mae": mae})
+                    sel_f.write(json.dumps({"method": "agent", "target": target, "n_shot": n,
+                                            "seed": sd, "allocation": ag["allocation"],
+                                            "rationale": ag["rationale"]}) + "\n")
 
-                # agent: per-molecule named picks
-                ap = acquire_agent_permol(bench, target, srcs, n, sd, model_name=args.model)
-                rho, mae = score(target, srcs, n, sd, ap["support_idx"])
-                summary.append({"method": "agent_permol", "target": target, "n_shot": n, "seed": sd,
-                                "test_spearman": rho, "test_mae": mae})
-                sel_f.write(json.dumps({"method": "agent_permol", "target": target, "n_shot": n,
-                                        "seed": sd, "picks": ap["picks"]}) + "\n")
-                sel_f.flush()
+                    # agent: per-molecule named picks
+                    ap = acquire_agent_permol(bench, target, srcs, n, sd, model_name=args.model)
+                    rho, mae = score(target, srcs, n, sd, ap["support_idx"])
+                    summary.append({"method": "agent_permol", "target": target, "n_shot": n, "seed": sd,
+                                    "test_spearman": rho, "test_mae": mae})
+                    sel_f.write(json.dumps({"method": "agent_permol", "target": target, "n_shot": n,
+                                            "seed": sd, "picks": ap["picks"]}) + "\n")
+                    sel_f.flush()
                 print(f"[{target} n={n} s={sd}] done", flush=True)
 
     sel_f.close()
@@ -100,6 +103,8 @@ def main():
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--ckpt-dir", default=None)
     p.add_argument("--feat-cache-dir", default=None)
+    p.add_argument("--baselines-only", action="store_true",
+                   help="run only the label-free baselines (no Aitta/LLM calls)")
     p.add_argument("--smoke", action="store_true")
     args = p.parse_args()
     if args.smoke:
